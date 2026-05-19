@@ -1,0 +1,217 @@
+(function () {
+  const link = document.createElement("link");
+  const modulePreloadSupported =
+    link.relList &&
+    link.relList.supports &&
+    link.relList.supports("modulepreload");
+
+  const isJsPath = (path) => {
+    const cleanPath = path.split("?")[0].split("#")[0];
+    return /\.(c?m?[jt]s|jsx?|tsx?)$/.test(cleanPath);
+  };
+
+  const isCssPath = (path) => {
+    const cleanPath = path.split("?")[0].split("#")[0];
+    return /\.(css|s[ac]ss|less|styl|pcss)$/.test(cleanPath);
+  };
+
+  const fetchRetry = (url, options = {}, retries) =>
+    fetch(url, options)
+      .then((res) => {
+        if (res.ok) return res;
+        if (retries > 0) return fetchRetry(url, options, retries - 1);
+        throw new Error(res.status);
+      })
+      .catch((error) => {
+        console.error(error.message);
+      });
+
+  const generatePreloadLink = (path, typeOverride) => {
+    return new Promise((resolve, reject) => {
+      const element = document.createElement("link");
+      element.crossOrigin = "anonymous";
+      element.href = path;
+      element.rel = "preload";
+
+      if (
+        modulePreloadSupported &&
+        typeOverride &&
+        typeOverride === "module" &&
+        isJsPath(path)
+      ) {
+        element.rel = "modulepreload";
+      }
+
+      if (element.rel !== "modulepreload") {
+        if (isJsPath(path)) {
+          element.as = "script";
+        }
+        if (isCssPath(path)) {
+          element.as = "style";
+        }
+      }
+
+      resolve(element);
+    });
+  };
+
+  const generateScriptLink = (path, typeOverride) => {
+    return new Promise((resolve, reject) => {
+      const element = document.createElement("script");
+      element.crossOrigin = "anonymous";
+      element.src = path;
+      element.type = !typeOverride ? "text/javascript" : typeOverride;
+      if (
+        path.indexOf(".ts") > -1 ||
+        path.indexOf(".tsx") > -1 ||
+        path.indexOf(".mjs") > -1 ||
+        path.indexOf(".mts") > -1
+      ) {
+        element.type = "module";
+      }
+
+      resolve(element);
+    });
+  };
+
+  const generateStyleLink = (path) => {
+    return new Promise((resolve) => {
+      const element = document.createElement("link");
+      element.type = "text/css";
+      element.rel = "stylesheet";
+      element.crossOrigin = "anonymous";
+      element.href = path;
+
+      resolve(element);
+    });
+  };
+
+  const sanitizeUrl = (url) => {
+    let { pathname, origin } = new URL(url, location.origin); // defaults to own origin
+    pathname = pathname.replace(/\/{2,}/g, "/");
+    return `${origin}${pathname}`;
+  };
+
+  const getDomain = (domainComponent) => {
+    let domain = "";
+    if (!domainComponent.classList.contains("react-component-root")) {
+      domain = localStorage.getItem("spaUrl");
+    } else {
+      domain = localStorage.getItem("spaUrl_" + domainComponent.id);
+    }
+    if (domainComponent && !domain) {
+      domain = domainComponent.dataset.remoteUrl;
+    }
+    return domain;
+  };
+
+  const handleFile = (pathname, domain, typeOverride, isPreload) => {
+    return new Promise((resolve) => {
+      const filePath = sanitizeUrl(`${domain}/${pathname}`);
+      if (isPreload) {
+        generatePreloadLink(filePath, typeOverride).then((preloadTag) => {
+          resolve({ type: "preload", tag: preloadTag });
+        });
+      } else if (pathname.indexOf(".css") > 0) {
+        generateStyleLink(filePath).then((styleTag) => {
+          resolve({ type: "css", tag: styleTag });
+        });
+      } else {
+        generateScriptLink(filePath, typeOverride).then((scriptTag) => {
+          resolve({ type: "js", tag: scriptTag });
+        });
+      }
+    });
+  };
+
+  const handleFiles = (files, domain, typeOverride) => {
+    if (files && Array.isArray(files)) {
+      const bodyFragment = document.createDocumentFragment();
+      const headFragment = document.createDocumentFragment();
+
+      Promise.all(
+        files.map((file) => handleFile(file, domain, typeOverride))
+      ).then((tags) => {
+        tags.forEach((tag) => {
+          if (tag.type === "css") {
+            headFragment.appendChild(tag.tag);
+          } else if (tag.type === "js") {
+            bodyFragment.appendChild(tag.tag);
+          }
+        });
+
+        headFragment.hasChildNodes() && document.head.appendChild(headFragment);
+        bodyFragment.hasChildNodes() && document.body.appendChild(bodyFragment);
+      });
+    }
+  };
+
+  const handlePreloads = (preloads, domain, typeOverride) => {
+    if (preloads && Array.isArray(preloads)) {
+      const headFragment = document.createDocumentFragment();
+
+      Promise.all(
+        preloads.map((preload) =>
+          handleFile(preload, domain, typeOverride, true)
+        )
+      ).then((tags) => {
+        tags.forEach((tag) => {
+          if (tag.type === "preload") {
+            headFragment.appendChild(tag.tag);
+          }
+        });
+
+        headFragment.hasChildNodes() && document.head.appendChild(headFragment);
+      });
+    }
+  };
+
+  const domainComponents = Array.from(
+    document.querySelectorAll(".react-component-root")
+  );
+
+  const legacyComponentRoot = document.getElementById("react-component-root");
+  if (legacyComponentRoot) {
+    domainComponents.push(legacyComponentRoot);
+  }
+  const domainComponentList = Array.from(new Set(domainComponents));
+
+  domainComponentList.forEach((domainComponent) => {
+    const loadOnWindowLoad = domainComponent.dataset?.["load-on-window-load"];
+    const domain = getDomain(domainComponent);
+
+    if (domain) {
+      window.externalPublicPath = domain + "/";
+      const manifestUrl = sanitizeUrl(`${domain}/asset-manifest.json`);
+
+      const fetchOptions = {
+        method: "GET",
+        credentials: "omit",
+        referrerPolicy: "strict-origin-when-cross-origin",
+        mode: "cors",
+        cache: "no-cache",
+      };
+
+      const fetchSpa = () => {
+        fetchRetry(manifestUrl, fetchOptions, 2)
+            .then((response) => response.json())
+            .then((asset) => {
+              const {entrypoints, typeOverride, preloads} = asset;
+              const files = entrypoints?.client?.js || entrypoints;
+
+              handleFiles(files, domain, typeOverride);
+              handlePreloads(preloads, domain, typeOverride);
+            })
+            .catch((error) => {
+              console.error(error.message);
+            });
+      }
+
+      if (loadOnWindowLoad === 'true') {
+        window.addEventListener("load", fetchSpa);
+      } else {
+        fetchSpa()
+      }
+    }
+  });
+})();

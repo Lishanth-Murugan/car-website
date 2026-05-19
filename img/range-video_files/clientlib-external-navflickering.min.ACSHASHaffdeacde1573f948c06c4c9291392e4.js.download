@@ -1,0 +1,58 @@
+const handleTopNavClickEvents = () => {
+  document.querySelectorAll("#naas-headless-navigation-ssr a").forEach((e) => {
+    e.addEventListener("click", (t) => {
+      t.preventDefault();
+      const n = e.closest("[id]");
+      if (n) {
+        const e = n.getAttribute("id");
+        if (e) {
+          window.dxNavLastClickedSelector = `#${e}`;
+          window.dxNavSsrCanCleanUp = true;
+        }
+      }
+    });
+  });
+};
+
+const handleBreadcrumbsClickEvents = () => {
+  document
+    .querySelectorAll("#naas-headless-navigation-ssr a.dxnav__breadcrumb-link")
+    .forEach((e, index) => {
+      e.addEventListener("click", (t) => {
+        t.preventDefault();
+        window.dxNavLastClickedSelector = index;
+		window.dxNavSsrCanCleanUp = true;
+      });
+    });
+};
+
+if (["complete", "interactive"].includes(document.readyState)) {
+  handleTopNavClickEvents();
+  handleBreadcrumbsClickEvents();
+}
+
+const handleLabelVisibility = () => {
+  const rightMenu = document.querySelector("#right-xf-menu");
+  const width = rightMenu.scrollWidth;
+  const availableWidth = rightMenu.parentElement.clientWidth;
+  if (width > availableWidth) {
+    const items = rightMenu.querySelectorAll("li");
+    items.forEach((i) => {
+      const span = i.querySelector("span");
+      if (i.querySelector("svg") && span) {
+        span.style.display = "none";
+        span.hidden = true;
+      }
+    });
+  }
+  rightMenu.style.visibility = "visible";
+  rightMenu.style.maxWidth = "unset";
+};
+
+const initialise = () => {
+  handleTopNavClickEvents();
+  handleBreadcrumbsClickEvents();
+  handleLabelVisibility();
+};
+
+document.addEventListener("DOMContentLoaded", initialise);
